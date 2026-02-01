@@ -1,0 +1,153 @@
+import telebot
+import logging
+import os
+from telebot.types import ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton
+
+API_TOKEN = "8200613008:AAEKTfJOw8aOZvzx3cYBAQ8c2VeIdwJ-8vo"
+
+# Enable debug logging
+telebot.logger.setLevel(logging.DEBUG)
+
+bot = telebot.TeleBot(API_TOKEN)
+
+# Path to store exams
+# EXAM_DIR = "data/semester1"  # Make sure this folder exists
+COURSES = ["Global Trend", "English", "Economics",
+           "Social antropology", "Enterpreneurship", "Emerging Technology", "Moral and Civics"]
+
+# Step 1: /start
+user_sessions = {}
+
+
+@bot.message_handler(commands=['start'])
+def send_welcome(message):
+    user_id = message.from_user.id
+    if user_id not in user_sessions:
+        user_sessions[user_id] = "semester_select"
+    bot.reply_to(message, "Hello! Welcome to your Exam Sheets Bot.")
+    show_semester_menu(message.chat.id)
+
+
+def show_semester_menu(chat_id):
+    markup = ReplyKeyboardMarkup(row_width=2, resize_keyboard=True)
+    markup.add(KeyboardButton("Semester 1"), KeyboardButton("Semester 2"))
+    bot.send_message(chat_id, "Select a semester:", reply_markup=markup)
+
+# Step 2: Semester selection
+
+
+def show_course_menu(chat_id):
+    markup = ReplyKeyboardMarkup(row_width=2, resize_keyboard=True)
+    for course in COURSES:
+        markup.add(KeyboardButton(course))
+    bot.send_message(chat_id, "Select a course:", reply_markup=markup)
+
+
+@bot.message_handler(func=lambda message: True)
+def handle_all_messages(message):
+    user_id = message.from_user.id
+    if user_id not in user_sessions:
+        # first time interacting → show semester menu
+        user_sessions[user_id] = "semester_select"
+        show_semester_menu(message.chat.id)
+    else:
+        # handle normal flow
+        if message.text in ["Semester 1", "Semester 2"]:
+            user_sessions[user_id] = {
+                "step": "course_select", "semester": message.text}
+            show_course_menu(message.chat.id)
+
+        elif message.text in ["Upload Exam", "Back to Courses"]:
+            handle_next_step(message)
+
+# Step 3: Course selection
+
+
+@bot.message_handler(func=lambda message: message.text in COURSES)
+@bot.message_handler(func=lambda message: message.text in COURSES)
+@bot.message_handler(func=lambda message: message.text in COURSES)
+def course_selected(message):
+    user_id = message.from_user.id
+    semester = user_sessions[user_id]["semester"]
+    course = message.text
+
+    files = db.get_files(semester, course)
+
+    if files:
+        bot.send_message(
+            message.chat.id, f"Here are the exam sheets for {course}:")
+        for f in files:
+            bot.send_document(
+                message.chat.id, f['file_url'], caption=f['file_name'])
+    else:
+        bot.send_message(
+            message.chat.id, f"No exam sheets found for {course} yet.")
+
+    markup = ReplyKeyboardMarkup(row_width=1, resize_keyboard=True)
+    markup.add(KeyboardButton("Upload Exam"),
+               KeyboardButton("Back to Courses"))
+    bot.send_message(
+        message.chat.id, "What do you want to do next?", reply_markup=markup)
+
+    user_sessions[user_id] = {"step": "upload_or_back",
+                              "course": course, "semester": semester}
+
+# Step 4: Handle Upload or Back
+
+
+@bot.message_handler(func=lambda message: message.text in ["Upload Exam", "Back to Courses"])
+def handle_next_step(message):
+    if message.text == "Upload Exam":
+        msg = bot.send_message(
+            message.chat.id, "Please send the exam file now (PDF, JPG, etc.)")
+        bot.register_next_step_handler(msg, handle_file_upload)
+    elif message.text == "Back to Courses":
+        markup = ReplyKeyboardMarkup(row_width=2, resize_keyboard=True)
+        for course in COURSES:
+            markup.add(KeyboardButton(course))
+        bot.send_message(message.chat.id, "Select a course:",
+                         reply_markup=markup)
+
+# Step 5: Save uploaded file
+
+
+def upload_to_cloud(document):
+    """
+    Uploads a document to your cloud storage (Google Drive, S3, etc.).
+    Returns the public URL of the uploaded file.
+    """
+    file_info = bot.get_file(document.file_id)
+    downloaded_file = bot.download_file(file_info.file_path)
+
+    temp_path = document.file_name
+    with open(temp_path, 'wb') as f:
+        f.write(downloaded_file)
+
+    # TODO: Replace this with actual upload code
+    file_url = "https://example.com/path/to/" + document.file_name
+
+    os.remove(temp_path)
+    return file_url
+
+
+def handle_file_upload(message):
+    user_id = message.from_user.id
+    course = user_sessions[user_id]["course"]
+    semester = user_sessions[user_id]["semester"]
+
+    if message.document:
+        # Upload to cloud
+        file_url = upload_to_cloud(message.document)
+
+        # Save info to DB
+        import db
+        db.add_file(semester, course, message.document.file_name, file_url)
+
+        bot.reply_to(message, f"File saved successfully in {course}!")
+    else:
+        bot.reply_to(
+            message, "No file detected. Please send a valid document.")
+
+
+print("Bot is running...")
+bot.polling()
