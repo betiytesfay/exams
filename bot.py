@@ -1,9 +1,20 @@
 import telebot
 import logging
 import os
+import db
 from telebot.types import ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton
 
-API_TOKEN = "8200613008:AAEKTfJOw8aOZvzx3cYBAQ8c2VeIdwJ-8vo"
+#API_TOKEN = "8200613008:AAEKTfJOw8aOZvzx3cYBAQ8c2VeIdwJ-8vo"
+API_TOKEN = os.environ.get("BOT_TOKEN")
+
+import sys
+
+# Fail-fast if token missing so platform logs show a clear error instead of
+# failing deep inside the Telegram API.
+if not API_TOKEN:
+    telebot.logger.error("BOT_TOKEN environment variable not found. Exiting.")
+    print("Error: BOT_TOKEN environment variable not set. Set it and restart.")
+    sys.exit(1)
 
 # Enable debug logging
 telebot.logger.setLevel(logging.DEBUG)
@@ -13,7 +24,7 @@ bot = telebot.TeleBot(API_TOKEN)
 # Path to store exams
 # EXAM_DIR = "data/semester1"  # Make sure this folder exists
 COURSES = ["Global Trend", "English", "Economics",
-           "Social antropology", "Enterpreneurship", "Emerging Technology", "Moral and Civics"]
+           "Social anthropology", "Enterpreneurship", "Emerging Technology", "Moral and Civics"]
 
 # Step 1: /start
 user_sessions = {}
@@ -43,7 +54,7 @@ def show_course_menu(chat_id):
     bot.send_message(chat_id, "Select a course:", reply_markup=markup)
 
 
-@bot.message_handler(func=lambda message: True)
+@bot.message_handler(func=lambda message: (getattr(message, 'text', None) is not None and message.text not in COURSES))
 def handle_all_messages(message):
     user_id = message.from_user.id
     if user_id not in user_sessions:
@@ -63,13 +74,28 @@ def handle_all_messages(message):
 # Step 3: Course selection
 
 
-@bot.message_handler(func=lambda message: message.text in COURSES)
-@bot.message_handler(func=lambda message: message.text in COURSES)
-@bot.message_handler(func=lambda message: message.text in COURSES)
+@bot.message_handler(func=lambda message: user_sessions.get(message.from_user.id, {}).get("step") == "course_select")
 def course_selected(message):
     user_id = message.from_user.id
-    semester = user_sessions[user_id]["semester"]
-    course = message.text
+    session = user_sessions.get(user_id, {})
+    semester = session.get("semester")
+    text = (message.text or "").strip()
+
+    # Exact match first
+    if text in COURSES:
+        course = text
+    else:
+        # Try a fuzzy match for common misspellings
+        import difflib
+        matches = difflib.get_close_matches(text, COURSES, n=1, cutoff=0.6)
+        if matches:
+            course = matches[0]
+            bot.send_message(
+                message.chat.id, f"Interpreting '{text}' as '{course}'.")
+        else:
+            bot.send_message(
+                message.chat.id, "Course not recognized. Please use the keyboard buttons.")
+            return
 
     files = db.get_files(semester, course)
 
@@ -97,16 +123,20 @@ def course_selected(message):
 
 @bot.message_handler(func=lambda message: message.text in ["Upload Exam", "Back to Courses"])
 def handle_next_step(message):
+    user_id = message.from_user.id
+    session = user_sessions.get(user_id, {})
+    semester = session.get("semester")
+
     if message.text == "Upload Exam":
         msg = bot.send_message(
             message.chat.id, "Please send the exam file now (PDF, JPG, etc.)")
         bot.register_next_step_handler(msg, handle_file_upload)
     elif message.text == "Back to Courses":
-        markup = ReplyKeyboardMarkup(row_width=2, resize_keyboard=True)
-        for course in COURSES:
-            markup.add(KeyboardButton(course))
-        bot.send_message(message.chat.id, "Select a course:",
-                         reply_markup=markup)
+        # Restore the user's flow to course selection so the next course
+        # message is handled by the `course_selected` handler.
+        user_sessions[user_id] = {
+            "step": "course_select", "semester": semester}
+        show_course_menu(message.chat.id)
 
 # Step 5: Save uploaded file
 
@@ -150,4 +180,8 @@ def handle_file_upload(message):
 
 
 print("Bot is running...")
-bot.polling()
+try:
+    bot.polling(none_stop=True)
+except Exception as e:
+    telebot.logger.exception("Bot polling stopped with exception: %s", e)
+    raise
