@@ -1,13 +1,18 @@
-import telebot
+import sys
+try:
+    import telebot
+except ModuleNotFoundError:
+    print("Missing dependency: 'telebot' module not found. Please install requirements (pip install -r requirements.txt) and redeploy.")
+    raise
+
 import logging
 import os
 import db
 from telebot.types import ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton
 
-#API_TOKEN = "8200613008:AAEKTfJOw8aOZvzx3cYBAQ8c2VeIdwJ-8vo"
+# API_TOKEN = "8200613008:AAEKTfJOw8aOZvzx3cYBAQ8c2VeIdwJ-8vo"
 API_TOKEN = os.environ.get("BOT_TOKEN")
 
-import sys
 
 # Fail-fast if token missing so platform logs show a clear error instead of
 # failing deep inside the Telegram API.
@@ -103,8 +108,22 @@ def course_selected(message):
         bot.send_message(
             message.chat.id, f"Here are the exam sheets for {course}:")
         for f in files:
-            bot.send_document(
-                message.chat.id, f['file_url'], caption=f['file_name'])
+            url = f.get('file_url')
+            name = f.get('file_name', 'file')
+
+            # Basic validation: skip placeholder or clearly invalid urls
+            if not url or not isinstance(url, str) or not url.startswith(('http://', 'https://')):
+                bot.send_message(
+                    message.chat.id, f"Skipping invalid file entry: {name}")
+                continue
+
+            try:
+                bot.send_document(message.chat.id, url, caption=name)
+            except Exception as e:
+                telebot.logger.exception(
+                    "Failed to send document %s: %s", name, e)
+                bot.send_message(
+                    message.chat.id, f"Could not send '{name}' (invalid or inaccessible file).")
     else:
         bot.send_message(
             message.chat.id, f"No exam sheets found for {course} yet.")
@@ -177,6 +196,17 @@ def handle_file_upload(message):
     else:
         bot.reply_to(
             message, "No file detected. Please send a valid document.")
+
+
+@bot.message_handler(commands=['debug'])
+def debug_info(message):
+    """Return a short debug summary about session and available files."""
+    user_id = message.from_user.id
+    session = user_sessions.get(user_id, {})
+    counts = {course: len(db.get_files("Semester 1", course)) +
+              len(db.get_files("Semester 2", course)) for course in COURSES}
+    bot.send_message(
+        message.chat.id, f"Session: {session}\nFile counts: {counts}")
 
 
 print("Bot is running...")
